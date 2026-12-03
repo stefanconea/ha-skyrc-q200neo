@@ -1,0 +1,34 @@
+name: Test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - run: pip install pytest-homeassistant-custom-component
+      - name: Install the requirements of HA's bluetooth stack
+        run: |
+          python - <<'PY' > reqs.txt
+          import json, pathlib, homeassistant
+          comp = pathlib.Path(homeassistant.__file__).parent / "components"
+          for name in ("bluetooth", "bluetooth_adapters", "usb"):
+              for req in json.loads((comp / name / "manifest.json").read_text()).get("requirements", []):
+                  print(req)
+          PY
+          cat reqs.txt
+          pip install -r reqs.txt
+      - run: python -m pytest -q
+
+  hassfest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: home-assistant/actions/hassfest@master
+

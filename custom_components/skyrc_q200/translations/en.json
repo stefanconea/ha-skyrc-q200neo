@@ -1,0 +1,144 @@
+{
+  "config": {
+    "flow_title": "{name}",
+    "step": {
+      "user": {
+        "description": "Pick the charger. Disconnect the SkyRC phone app first: the charger accepts only one Bluetooth connection.",
+        "data": {
+          "address": "Charger"
+        }
+      },
+      "password": {
+        "description": "Enter the 4-digit password of {name} (the app's default is 5793).",
+        "data": {
+          "password": "Password"
+        }
+      },
+      "reauth_confirm": {
+        "description": "The charger rejected the password. Enter the current 4-digit password.",
+        "data": {
+          "password": "Password"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect. Is the charger in range and the phone app disconnected?",
+      "invalid_auth": "The charger rejected the password.",
+      "invalid_password_format": "The password is 4 digits."
+    },
+    "abort": {
+      "already_configured": "This charger is already set up.",
+      "no_devices_found": "No SkyRC charger found over Bluetooth. Disconnect the phone app and try again.",
+      "reauth_successful": "Password updated."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "state": {
+        "name": "Channel {channel} state",
+        "state": {
+          "working": "Working",
+          "standby": "Standby",
+          "done": "Done",
+          "error": "Error",
+          "ready": "Ready (no battery)",
+          "dc_mode": "DC mode",
+          "unknown": "Unknown"
+        }
+      },
+      "voltage": {
+        "name": "Channel {channel} voltage"
+      },
+      "current": {
+        "name": "Channel {channel} current"
+      },
+      "capacity": {
+        "name": "Channel {channel} capacity"
+      },
+      "duration": {
+        "name": "Channel {channel} duration"
+      },
+      "internal_temperature": {
+        "name": "Channel {channel} internal temperature"
+      },
+      "external_temperature": {
+        "name": "Channel {channel} external temperature"
+      },
+      "internal_resistance": {
+        "name": "Channel {channel} internal resistance"
+      },
+      "error": {
+        "name": "Channel {channel} error"
+      },
+      "program": {
+        "name": "Channel {channel} program"
+      }
+    },
+    "button": {
+      "stop": {
+        "name": "Channel {channel} stop"
+      },
+      "start_all": {
+        "name": "Start all"
+      }
+    }
+  },
+  "services": {
+    "start_program": {
+      "name": "Start program",
+      "description": "Start a charge program on one channel. Only programs verified on a real charger are offered.",
+      "fields": {
+        "device_id": {
+          "name": "Charger",
+          "description": "The SkyRC charger."
+        },
+        "channel": {
+          "name": "Channel",
+          "description": "Channel 1-4."
+        },
+        "program": {
+          "name": "Program",
+          "description": "Battery type and mode."
+        },
+        "cells": {
+          "name": "Cells",
+          "description": "Number of cells in series. Must match the battery."
+        },
+        "charge_current": {
+          "name": "Charge current",
+          "description": "Charge current in A (0.1 A steps)."
+        },
+        "charge_end_voltage": {
+          "name": "Charge end voltage",
+          "description": "Lithium only: end voltage per cell in V. Defaults to the chemistry's standard."
+        },
+        "delta_peak": {
+          "name": "Delta peak",
+          "description": "NiMH only: delta-peak sensitivity in mV (3-12). Default 6."
+        },
+        "trickle_current": {
+          "name": "Trickle current",
+          "description": "NiMH only: trickle current in mA (50-300, 0 = off). Default 50."
+        }
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Start all defaults",
+        "description": "Used by the \"Start all\" button. A channel is started only if it is idle, its last battery type matches the program, and its measured voltage fits its last cell count. {detail}",
+        "data": {
+          "default_program": "Program",
+          "charge_current": "Charge current (A)",
+          "delta_peak": "Delta peak (mV, NiMH)",
+          "trickle_current": "Trickle current (mA, NiMH, 0 = off)",
+          "charge_end_voltage": "Charge end voltage per cell (V, lithium)"
+        }
+      }
+    },
+    "error": {
+      "invalid_defaults": "These settings are outside the charger's limits."
+    }
+  }
+}
