@@ -51,7 +51,10 @@ def ble(fake):
         patch("custom_components.skyrc_q200.config_flow.bluetooth.async_ble_device_from_address", return_value=device),
         patch("custom_components.skyrc_q200.coordinator.establish_connection", side_effect=connect),
         patch("custom_components.skyrc_q200.config_flow.establish_connection", side_effect=connect),
+        patch("custom_components.skyrc_q200.coordinator.close_stale_connections_by_address") as stale,
+        patch("custom_components.skyrc_q200.config_flow.close_stale_connections_by_address"),
     ):
+        fake.close_stale = stale
         yield fake
 
 
@@ -101,6 +104,21 @@ async def test_buttons_are_unlocked_after_a_read_and_a_command(hass: HomeAssista
 async def test_unlock_option_off_leaves_the_charger_as_is(hass: HomeAssistant, ble) -> None:
     await _setup(hass, options={"unlock_buttons": False})
     assert ble.locked and all(w[2] != 0x06 for w in ble.written)
+
+
+async def test_stale_connections_are_closed_before_connecting(hass: HomeAssistant, ble) -> None:
+    await _setup(hass)
+    ble.close_stale.assert_awaited_with(ADDRESS)
+
+
+async def test_failed_subscribe_does_not_leave_a_connection(hass: HomeAssistant, ble) -> None:
+    async def broken(*_a, **_k):
+        raise TimeoutError("no notify")
+
+    ble.start_notify = broken
+    entry = await _setup(hass)
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert ble.connected is False
 
 
 async def test_keep_connected_option_holds_the_connection(hass: HomeAssistant, ble) -> None:

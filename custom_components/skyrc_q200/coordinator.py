@@ -7,7 +7,11 @@ from datetime import timedelta
 import logging
 
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from bleak_retry_connector import (
+    BleakClientWithServiceCache,
+    close_stale_connections_by_address,
+    establish_connection,
+)
 
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
@@ -63,12 +67,23 @@ class Q200Coordinator(DataUpdateCoordinator[dict[int, ChannelData]]):
                 f"{self.address} not found; is it in range, or is the phone app connected? "
                 "(the charger accepts one connection at a time)"
             )
+        # A connection left behind in BlueZ (e.g. by an older version that stayed connected, or across an HA
+        # restart) keeps the charger's only connection and one of the adapter's slots; close it first.
+        await close_stale_connections_by_address(device.address)
         gatt = await establish_connection(
             BleakClientWithServiceCache, device, device.name or self.address,
             disconnected_callback=self._on_disconnect,
         )
         client = Q200Client(gatt, self._password)
-        await client.subscribe()
+        try:
+            await client.subscribe()
+        except BaseException:
+            # Never keep a half-set-up connection: it would hold the adapter's connection slot.
+            try:
+                await gatt.disconnect()
+            except Exception:  # noqa: BLE001 - keep the original error
+                _LOGGER.debug("disconnect after failed subscribe failed", exc_info=True)
+            raise
         return client
 
     def _on_disconnect(self, _gatt: object) -> None:

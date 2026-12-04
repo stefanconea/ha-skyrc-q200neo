@@ -5,7 +5,11 @@ from collections.abc import Mapping
 from typing import Any
 
 from bleak.exc import BleakError
-from bleak_retry_connector import BleakClientWithServiceCache, establish_connection
+from bleak_retry_connector import (
+    BleakClientWithServiceCache,
+    close_stale_connections_by_address,
+    establish_connection,
+)
 import voluptuous as vol
 
 from homeassistant.components import bluetooth
@@ -44,6 +48,7 @@ async def validate(hass, address: str, password: str) -> str | None:
     if device is None:
         return "cannot_connect"
     try:
+        await close_stale_connections_by_address(device.address)
         gatt = await establish_connection(BleakClientWithServiceCache, device, device.name or address)
     except (BleakError, TimeoutError):
         return "cannot_connect"
@@ -54,6 +59,10 @@ async def validate(hass, address: str, password: str) -> str | None:
     except (BleakError, ChargerError, ProtocolError, TimeoutError):
         return "cannot_connect"
     finally:
+        try:
+            await client.unlock_buttons()  # leave the charger's buttons usable
+        except Exception:  # noqa: BLE001 - best effort
+            pass
         await client.disconnect()
     return None if program.password_ok else "invalid_auth"
 
