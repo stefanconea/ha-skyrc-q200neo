@@ -1,6 +1,6 @@
 """Q200neo battery-type / mode catalog and start-frame decoding.
 
-Catalog data comes from the vendor app (`q200neo_programs.json`).
+Catalog data comes from the vendor app (`q200neo_programs.json`, see tools/extract_catalog.py).
 `position` values in the catalog are the codes used on the wire in the start command.
 """
 from __future__ import annotations

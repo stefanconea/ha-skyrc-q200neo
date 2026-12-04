@@ -8,7 +8,7 @@ from bleak.exc import BleakError
 from homeassistant.components import persistent_notification
 from homeassistant.components.button import ButtonEntity
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
@@ -23,6 +23,7 @@ from .const import (
 )
 from .coordinator import Q200ConfigEntry
 from .entity import Q200Entity
+from .protocol import ProtocolError
 from .start_all import StartDefaults, decide
 
 _LOGGER = logging.getLogger(__name__)
@@ -41,8 +42,11 @@ class Q200StopButton(Q200Entity, ButtonEntity):
 
     async def async_press(self) -> None:
         try:
-            client = await self.coordinator.async_client()
-            await client.stop(self.port)
+            async with self.coordinator.async_session() as client:
+                await client.stop(self.port)
+                # The stop frame has no reply. Reading the status back (answered in order) shows the charger
+                # got it before the link is closed.
+                await client.status(self.port)
         except (BleakError, ChargerError, TimeoutError, UpdateFailed) as err:
             raise HomeAssistantError(f"Could not stop channel {self.port}: {err}") from err
         await self.coordinator.async_request_refresh()
@@ -74,26 +78,34 @@ class Q200StartAllButton(Q200Entity, ButtonEntity):
             trickle_ma=opts.get(OPT_TRICKLE),
             charge_end_mv=round(end_v * 1000) if end_v is not None else None,
         )
-        await self.coordinator.async_refresh()  # decide on fresh data
-        if not self.coordinator.last_update_success:
-            raise HomeAssistantError("Could not read the charger; nothing was started")
-
         lines: list[str] = []
         try:
-            client = await self.coordinator.async_client()
-            for port in PORTS:
-                ch = self.coordinator.data[port]
-                d = decide(port, ch.status, ch.program, defaults)
-                if d.frame is None:
-                    lines.append(f"Channel {port}: skipped, {d.reason}")
-                    continue
-                try:
-                    await client.start(d.frame)
-                    lines.append(f"Channel {port}: started, {d.reason}")
-                except ChargerError as err:
-                    lines.append(f"Channel {port}: not started, {err}")
-        except (BleakError, TimeoutError, UpdateFailed) as err:
+            async with self.coordinator.async_session() as client:
+                data = await self.coordinator.async_read_all(client)  # decide on fresh data
+                self.coordinator.async_set_updated_data(data)
+                for port in PORTS:
+                    ch = data[port]
+                    d = decide(port, ch.status, ch.program, defaults)
+                    if d.frame is None:
+                        lines.append(f"Channel {port}: skipped, {d.reason}")
+                        continue
+                    try:
+                        after = await client.start_confirmed(d.frame)
+                        if after.running:
+                            lines.append(f"Channel {port}: started, {d.reason}")
+                        else:
+                            lines.append(
+                                f"Channel {port}: start command sent, but the charger did not start it "
+                                f"(channel is {after.state_name})"
+                            )
+                    except ChargerError as err:
+                        lines.append(f"Channel {port}: not started, {err}")
+        except ConfigEntryAuthFailed as err:
+            raise HomeAssistantError(f"Charger rejected the password; nothing was started ({err})") from err
+        except (BleakError, ChargerError, ProtocolError, TimeoutError, UpdateFailed) as err:
             lines.append(f"Connection lost: {err}")
+            if not any(": started," in line for line in lines):
+                lines.append("Nothing was started.")
         summary = "\n".join(lines)
         _LOGGER.info("Start all on %s:\n%s", self.coordinator.address, summary)
         persistent_notification.async_create(

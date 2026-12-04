@@ -29,6 +29,7 @@ NAME = "#Charger-EEFF"
 def auto_enable(enable_custom_integrations, monkeypatch):
     monkeypatch.setattr(c, "REPLY_TIMEOUT", 0.05)
     monkeypatch.setattr(c, "MIN_WRITE_GAP", 0.0)
+    monkeypatch.setattr(c, "START_SETTLE", 0.0)
 
 
 @pytest.fixture
@@ -54,9 +55,10 @@ def ble(fake):
         yield fake
 
 
-async def _setup(hass: HomeAssistant, password: str = "5793") -> MockConfigEntry:
+async def _setup(hass: HomeAssistant, password: str = "5793", options: dict | None = None) -> MockConfigEntry:
     entry = MockConfigEntry(
-        domain=DOMAIN, unique_id=ADDRESS, title=NAME, data={CONF_ADDRESS: ADDRESS, CONF_PASSWORD: password}
+        domain=DOMAIN, unique_id=ADDRESS, title=NAME, data={CONF_ADDRESS: ADDRESS, CONF_PASSWORD: password},
+        options=options or {},
     )
     entry.add_to_hass(hass)
     await hass.config_entries.async_setup(entry.entry_id)
@@ -73,6 +75,37 @@ async def test_sensors_from_fake_charger(hass: HomeAssistant, ble) -> None:
     assert float(hass.states.get("sensor.charger_eeff_channel_1_current").state) == pytest.approx(0.83, abs=0.01)
     assert hass.states.get("sensor.charger_eeff_channel_2_state").state == "standby"
     assert hass.states.get("sensor.charger_eeff_channel_1_program").state == "nimh charge 10S 0.8 A"
+
+
+async def test_connects_only_while_needed_by_default(hass: HomeAssistant, ble) -> None:
+    """The charger's buttons are limited while a client is connected, so the link must not stay open."""
+    await _setup(hass)
+    assert hass.states.get("sensor.charger_eeff_channel_2_state").state == "standby"
+    assert ble.connected is False
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.charger_eeff_channel_1_stop"}, blocking=True
+    )
+    assert bytes.fromhex("0f03fe01ff") in ble.written
+    assert ble.connected is False
+
+
+async def test_buttons_are_unlocked_after_a_read_and_a_command(hass: HomeAssistant, ble) -> None:
+    await _setup(hass)
+    assert ble.written[-1] == bytes.fromhex("0f0406010007") and not ble.locked  # first read ends with the unlock
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.charger_eeff_channel_1_stop"}, blocking=True
+    )
+    assert not ble.locked
+
+
+async def test_unlock_option_off_leaves_the_charger_as_is(hass: HomeAssistant, ble) -> None:
+    await _setup(hass, options={"unlock_buttons": False})
+    assert ble.locked and all(w[2] != 0x06 for w in ble.written)
+
+
+async def test_keep_connected_option_holds_the_connection(hass: HomeAssistant, ble) -> None:
+    await _setup(hass, options={"keep_connected": True, "poll_interval": 10})
+    assert ble.connected is True
 
 
 async def test_stop_button(hass: HomeAssistant, ble) -> None:
@@ -152,7 +185,10 @@ async def test_options_flow_validates_defaults(hass: HomeAssistant, ble) -> None
         result["flow_id"], {"default_program": "nimh/charge", "charge_current": 0.8}
     )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert entry.options == {"default_program": "nimh/charge", "charge_current": 0.8}
+    assert entry.options == {
+        "default_program": "nimh/charge", "charge_current": 0.8, "keep_connected": False,
+        "unlock_buttons": True, "poll_interval": 30,
+    }
 
 
 async def test_start_all_button(hass: HomeAssistant, ble) -> None:
@@ -164,6 +200,7 @@ async def test_start_all_button(hass: HomeAssistant, ble) -> None:
     # channel 4: no voltage -> skip
     entry = await _setup(hass)
     hass.config_entries.async_update_entry(entry, options={"default_program": "nimh/charge", "charge_current": 0.8})
+    await hass.async_block_till_done()  # changing options reloads the entry; wait for it to finish
     with patch("custom_components.skyrc_q200.button.persistent_notification.async_create") as note:
         await hass.services.async_call(
             "button", "press", {"entity_id": "button.charger_eeff_start_all"}, blocking=True
@@ -175,6 +212,25 @@ async def test_start_all_button(hass: HomeAssistant, ble) -> None:
     text = note.call_args.args[1]
     assert "Channel 1: started" in text and "Channel 2: skipped" in text and "does not fit" in text
     assert "Channel 3: skipped, channel is working" in text and "Channel 4: skipped" in text
+
+
+async def test_start_all_reports_a_start_the_charger_ignored(hass: HomeAssistant, ble) -> None:
+    from tests.fake_charger import idle_status
+
+    ble.status[1] = idle_status(1, 13000)
+    ble.status[2] = idle_status(2, 13000)
+    ble.ignore_start = {2}  # acknowledges the start frame but the channel stays idle
+    entry = await _setup(hass)
+    hass.config_entries.async_update_entry(entry, options={"default_program": "nimh/charge", "charge_current": 0.8})
+    await hass.async_block_till_done()
+    with patch("custom_components.skyrc_q200.button.persistent_notification.async_create") as note:
+        await hass.services.async_call(
+            "button", "press", {"entity_id": "button.charger_eeff_start_all"}, blocking=True
+        )
+        await hass.async_block_till_done()
+    text = note.call_args.args[1]
+    assert "Channel 1: started" in text
+    assert "Channel 2: start command sent, but the charger did not start it (channel is standby)" in text
 
 
 async def test_start_all_needs_defaults(hass: HomeAssistant, ble) -> None:

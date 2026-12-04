@@ -18,11 +18,15 @@ from .client import ChargerError, Q200Client
 from .const import (
     CONF_PASSWORD,
     DEFAULT_PASSWORD,
+    DEFAULT_POLL_INTERVAL,
     DOMAIN,
     NAME_PREFIX,
     OPT_CHARGE_CURRENT,
     OPT_CHARGE_END_VOLTAGE,
     OPT_DELTA_PEAK,
+    OPT_KEEP_CONNECTED,
+    OPT_POLL_INTERVAL,
+    OPT_UNLOCK_BUTTONS,
     OPT_PROGRAM,
     OPT_TRICKLE,
 )
@@ -154,7 +158,7 @@ def check_defaults(options: dict[str, Any]) -> str | None:
 
 
 class Q200OptionsFlow(OptionsFlow):
-    """Defaults used by the "Start all" button."""
+    """Connection settings and the defaults used by the "Start all" button."""
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -172,6 +176,11 @@ class Q200OptionsFlow(OptionsFlow):
 
         schema = vol.Schema(
             {
+                vol.Required(OPT_KEEP_CONNECTED, default=current.get(OPT_KEEP_CONNECTED, False)): bool,
+                vol.Required(OPT_UNLOCK_BUTTONS, default=current.get(OPT_UNLOCK_BUTTONS, True)): bool,
+                vol.Required(OPT_POLL_INTERVAL, default=current.get(OPT_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)): vol.All(
+                    vol.Coerce(int), vol.Range(min=10, max=600)
+                ),
                 vol.Required(OPT_PROGRAM, default=current.get(OPT_PROGRAM, programs[0])): vol.In(programs),
                 vol.Required(OPT_CHARGE_CURRENT, default=current.get(OPT_CHARGE_CURRENT, 1.0)): vol.All(
                     vol.Coerce(float), vol.Range(min=0.1, max=10)

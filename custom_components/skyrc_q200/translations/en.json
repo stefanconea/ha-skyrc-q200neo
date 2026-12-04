@@ -126,9 +126,12 @@
   "options": {
     "step": {
       "init": {
-        "title": "Start all defaults",
-        "description": "Used by the \"Start all\" button. A channel is started only if it is idle, its last battery type matches the program, and its measured voltage fits its last cell count. {detail}",
+        "title": "Connection and start-all defaults",
+        "description": "Connection: by default the integration connects to the charger only while it reads or sends a command, so the charger's own buttons stay usable in between (the charger limits its buttons while any Bluetooth device is connected). Turn on \"Keep connected\" to hold one connection. Start all: used by the \"Start all\" button. A channel is started only if it is idle, its last battery type matches the program, and its measured voltage fits its last cell count. {detail}",
         "data": {
+          "keep_connected": "Keep connected (blocks the charger's buttons and the phone app)",
+          "unlock_buttons": "Unlock the charger's buttons after each read or command",
+          "poll_interval": "Read interval (seconds)",
           "default_program": "Program",
           "charge_current": "Charge current (A)",
           "delta_peak": "Delta peak (mV, NiMH)",

@@ -1,6 +1,6 @@
 """SkyRC Q200neo charger over Bluetooth LE.
 
-protocol.py, programs.py and client.py have no Home Assistant imports, so command-line tools
+protocol.py, programs.py and client.py have no Home Assistant imports, so tools/ctl.py, tools/probe.py
 and the unit tests can use them without HA installed. The HA wiring lives in ha_setup.py and is only
 loaded when Home Assistant is available.
 """

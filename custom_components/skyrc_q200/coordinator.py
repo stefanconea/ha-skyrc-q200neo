@@ -1,7 +1,9 @@
-"""Polls the charger over one persistent BLE connection."""
+"""Polls the charger, connecting only while it is needed (or keeping one connection, if configured)."""
 from __future__ import annotations
 
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import timedelta
 import logging
 
 from bleak.exc import BleakError
@@ -14,8 +16,16 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .client import ChannelProgram, ChargerError, Q200Client
-from .const import CONF_PASSWORD, DOMAIN, PORTS, SCAN_INTERVAL
+from .client import ChannelProgram, ChargerError, Q200Client, Q200Link
+from .const import (
+    CONF_PASSWORD,
+    DEFAULT_POLL_INTERVAL,
+    DOMAIN,
+    OPT_KEEP_CONNECTED,
+    OPT_POLL_INTERVAL,
+    OPT_UNLOCK_BUTTONS,
+    PORTS,
+)
 from .protocol import ChannelStatus, ProtocolError
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,15 +44,19 @@ class Q200Coordinator(DataUpdateCoordinator[dict[int, ChannelData]]):
     config_entry: Q200ConfigEntry
 
     def __init__(self, hass: HomeAssistant, entry: Q200ConfigEntry) -> None:
-        super().__init__(hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=SCAN_INTERVAL)
+        interval = entry.options.get(OPT_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+        super().__init__(
+            hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=timedelta(seconds=interval)
+        )
         self.address: str = entry.data[CONF_ADDRESS]
         self._password: str = entry.data[CONF_PASSWORD]
-        self._client: Q200Client | None = None
+        self.link = Q200Link(
+            self._connect,
+            keep_open=entry.options.get(OPT_KEEP_CONNECTED, False),
+            unlock=entry.options.get(OPT_UNLOCK_BUTTONS, True),
+        )
 
-    async def async_client(self) -> Q200Client:
-        """Return a connected client, connecting if needed."""
-        if self._client is not None:
-            return self._client
+    async def _connect(self) -> Q200Client:
         device = bluetooth.async_ble_device_from_address(self.hass, self.address, connectable=True)
         if device is None:
             raise UpdateFailed(
@@ -55,29 +69,31 @@ class Q200Coordinator(DataUpdateCoordinator[dict[int, ChannelData]]):
         )
         client = Q200Client(gatt, self._password)
         await client.subscribe()
-        self._client = client
         return client
 
     def _on_disconnect(self, _gatt: object) -> None:
         _LOGGER.debug("Disconnected from %s", self.address)
-        self._client = None
+        self.link.mark_disconnected()
+
+    def async_session(self) -> AbstractAsyncContextManager[Q200Client]:
+        """Connected client for a command. Connects now and, by default, disconnects when the block ends."""
+        return self.link.session()
 
     async def async_disconnect(self) -> None:
-        client, self._client = self._client, None
-        if client is not None:
-            await client.disconnect()
+        await self.link.close()
+
+    async def async_read_all(self, client: Q200Client) -> dict[int, ChannelData]:
+        data: dict[int, ChannelData] = {}
+        for port in PORTS:
+            program = await client.program(port)
+            if not program.password_ok:
+                raise ConfigEntryAuthFailed("charger rejected the password")
+            data[port] = ChannelData(status=await client.status(port), program=program)
+        return data
 
     async def _async_update_data(self) -> dict[int, ChannelData]:
         try:
-            client = await self.async_client()
-            data: dict[int, ChannelData] = {}
-            for port in PORTS:
-                program = await client.program(port)
-                if not program.password_ok:
-                    await self.async_disconnect()
-                    raise ConfigEntryAuthFailed("charger rejected the password")
-                data[port] = ChannelData(status=await client.status(port), program=program)
-            return data
+            async with self.link.session() as client:
+                return await self.async_read_all(client)
         except (BleakError, ChargerError, ProtocolError, TimeoutError) as err:
-            await self.async_disconnect()
             raise UpdateFailed(str(err)) from err

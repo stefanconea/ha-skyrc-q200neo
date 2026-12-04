@@ -6,14 +6,20 @@ No Home Assistant imports. The caller supplies a connected bleak-style client (a
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+import logging
 from typing import Any, Protocol
 
 from . import protocol as p
 
+_LOGGER = logging.getLogger(__name__)
+
 REPLY_TIMEOUT = 1.5  # seconds per try
 TRIES = 3  # 0x5F sometimes gets no reply while the charger is busy
 MIN_WRITE_GAP = 0.2  # the app keeps >= 200 ms between writes
+START_SETTLE = 1.5  # seconds before a started channel is read back; also spaces consecutive starts
 
 
 class GattClient(Protocol):
@@ -111,6 +117,25 @@ class Q200Client:
         async with self._lock:
             await self._write(p.stop_charge(port))
 
+    async def unlock_buttons(self, port: int = 1) -> bool:
+        """Clear the charger's button lock (command 0x06, byte 4 = 0). Best effort: returns False without
+        raising when the charger does not answer (an older firmware may not know the command).
+
+        Any frame sent while the "remote connected" flag is armed locks the charger's buttons for about
+        20 s, so this is sent last, right before the link is closed."""
+        mask = p.port_to_mask(port)
+        async with self._lock:
+            fut: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
+            self._waiter = (p.CMD_LOCK, mask, fut)
+            try:
+                await self._write(p.unlock_buttons(port))
+                reply = await asyncio.wait_for(fut, REPLY_TIMEOUT)
+            except asyncio.TimeoutError:
+                return False
+            finally:
+                self._waiter = None
+        return len(reply) > 4 and reply[4] == 0
+
     async def start(self, frame: bytes) -> bool | None:
         """Send a start frame built by programs.plan_start, exactly once (never retried).
 
@@ -132,3 +157,89 @@ class Q200Client:
         if len(reply) > 4 and reply[4] != 1:
             raise ChargerError(f"charger refused the start on port {port}")
         return True
+
+    async def start_confirmed(self, frame: bytes) -> p.ChannelStatus:
+        """Send a start frame once, wait START_SETTLE, and return the channel's status read back.
+
+        The charger's start acknowledgement does not say whether the channel started (a busy channel
+        gets none, and an ACK can come for a start that was ignored), so only the status can confirm it.
+        The caller checks `.running`. Never retries the start.
+        """
+        port = p.mask_to_port(frame[3])
+        await self.start(frame)
+        await asyncio.sleep(START_SETTLE)
+        return await self.status(port)
+
+
+class Q200Link:
+    """Connection policy for one charger. No Home Assistant imports.
+
+    The charger accepts one Bluetooth connection, and while a client is connected its own buttons cannot
+    start a charge (the firmware sets a "remote connected" flag). So by default the link connects only while
+    a session is open and disconnects right after (`keep_open=False`). With `keep_open=True` one connection
+    is kept between sessions.
+
+    Any frame the charger receives can lock its buttons for about 20 s, so with `unlock=True` every session
+    ends with the unlock command (0x06) before the link is closed or left open.
+
+    Sessions are serialised: a poll and a command never use the charger at the same time.
+    """
+
+    def __init__(
+        self, connect: Callable[[], Awaitable[Q200Client]], keep_open: bool = False, unlock: bool = True
+    ) -> None:
+        self._connect = connect
+        self.keep_open = keep_open
+        self.unlock = unlock
+        self._client: Q200Client | None = None
+        self._lock = asyncio.Lock()
+
+    @property
+    def connected(self) -> bool:
+        return self._client is not None
+
+    def mark_disconnected(self) -> None:
+        """Called when the link drops by itself (bleak's disconnected callback)."""
+        self._client = None
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[Q200Client]:
+        """Yield a connected client. Any error inside drops the connection so the next session starts clean."""
+        async with self._lock:
+            client = self._client
+            if client is None:
+                client = await self._connect()
+            healthy = False
+            try:
+                yield client
+                healthy = await self._unlock(client) if self.unlock else True
+            finally:
+                if self.keep_open and healthy:
+                    self._client = client
+                else:
+                    self._client = None
+                    await self._drop(client)
+
+    async def close(self) -> None:
+        async with self._lock:
+            client, self._client = self._client, None
+            if client is not None:
+                await self._drop(client)
+
+    @staticmethod
+    async def _unlock(client: Q200Client) -> bool:
+        """Send the unlock. False only when the link itself failed (an unanswered unlock is not a failure)."""
+        try:
+            if not await client.unlock_buttons():
+                _LOGGER.debug("charger did not confirm the button unlock")
+        except Exception:  # noqa: BLE001 - the session's own work already succeeded
+            _LOGGER.debug("button unlock failed", exc_info=True)
+            return False
+        return True
+
+    @staticmethod
+    async def _drop(client: Q200Client) -> None:
+        try:
+            await client.disconnect()
+        except Exception:  # noqa: BLE001 - a failed disconnect must not hide the original error
+            _LOGGER.debug("disconnect failed", exc_info=True)

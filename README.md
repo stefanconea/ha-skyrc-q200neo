@@ -21,6 +21,22 @@ The protocol was reverse-engineered from the vendor app for interoperability wit
 - The charger accepts **one** Bluetooth connection. While Home Assistant is connected, the SkyRC phone app
   cannot connect, and vice versa. Disconnect the phone app before setting up.
 
+## Connection behaviour
+
+The charger's own buttons are limited while any Bluetooth device is connected (they can navigate the menus
+but not start a charge). So by default the integration **connects only while it needs the charger**: it reads
+all four channels, then disconnects (every 30 s), and it connects for each command (stop, start, start all)
+and disconnects right after. In between, the charger's buttons and the phone app work normally. For a few
+seconds during each read the charger is busy.
+
+Any message the charger receives can lock its buttons for about 20 seconds, so every read or command ends with
+an **unlock** (the charger's own command 0x06, checked on a Q200neo). The buttons are then locked only for the
+moment of the read. Turn off **Unlock the charger's buttons** under **Configure** if you do not want it.
+
+Under **Configure** you can also change the read interval (10-600 s) or turn on **Keep connected** (one
+permanent connection, faster updates, but the phone app is locked out and the buttons are locked briefly during
+every read).
+
 ## Install
 
 HACS: HACS > three-dot menu > Custom repositories, add `https://github.com/stefanconea/ha-skyrc-q200neo` (category Integration), install, restart HA.

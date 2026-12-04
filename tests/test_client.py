@@ -12,6 +12,7 @@ from tests.fake_charger import FakeCharger, running_status
 def fast(monkeypatch):
     monkeypatch.setattr(c, "REPLY_TIMEOUT", 0.05)
     monkeypatch.setattr(c, "MIN_WRITE_GAP", 0.0)
+    monkeypatch.setattr(c, "START_SETTLE", 0.0)
 
 
 def run(coro):
@@ -74,6 +75,38 @@ def test_start_sent_once_and_stop():
         fake.start_reply = 0                                  # refused
         with pytest.raises(c.ChargerError):
             await cl.start(frame)
+    run(go())
+
+
+def test_start_confirmed_reads_the_status_back():
+    async def go():
+        fake = FakeCharger()
+        cl = await _client(fake)
+        frame = plan_start(2, "nimh", "charge", 10, 800, 2000)
+        assert (await cl.start_confirmed(frame)).running
+
+        await cl.stop(2)
+        fake.ignore_start = {2}                               # ACK comes back, channel stays idle
+        before = len(fake.written)
+        after = await cl.start_confirmed(frame)
+        assert not after.running and after.state_name == "standby"
+        starts = [w for w in fake.written[before:] if w[2] == p.CMD_START_CHARGE]
+        assert len(starts) == 1                               # never retried
+    run(go())
+
+
+def test_unlock_buttons_clears_the_lock_and_tolerates_silence():
+    async def go():
+        fake = FakeCharger()
+        cl = await _client(fake)
+        await cl.status(1)
+        assert fake.locked                                    # any frame locks the buttons
+        assert await cl.unlock_buttons() is True
+        assert not fake.locked
+        assert fake.written[-1] == bytes.fromhex("0f0406010007")
+
+        fake.unlock_reply = False                             # firmware that ignores command 0x06
+        assert await cl.unlock_buttons() is False             # no exception
     run(go())
 
 

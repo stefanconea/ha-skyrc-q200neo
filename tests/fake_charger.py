@@ -45,6 +45,9 @@ class FakeCharger:
         self.written: list[bytes] = []
         self.drop: dict[int, int] = {}  # cmd -> number of requests to ignore (simulates silence)
         self.start_reply: int | None = 1  # None = never answer a start
+        self.locked = False  # the charger's button lock (command 0x06)
+        self.unlock_reply = True  # False = an older firmware that ignores command 0x06
+        self.ignore_start: set[int] = set()  # ports that acknowledge a start but do not start
         self.connected = True
         self._cb: Any = None
 
@@ -60,6 +63,8 @@ class FakeCharger:
         assert char == p.CHAR_UUID and p.checksum_ok(data)
         self.written.append(bytes(data))
         cmd = data[2]
+        if cmd != p.CMD_LOCK:
+            self.locked = True  # measured: any frame arms the lock until 0x06 clears it
         if self.drop.get(cmd):
             self.drop[cmd] -= 1
             return
@@ -76,6 +81,11 @@ class FakeCharger:
         if cmd == p.CMD_BASIC_INFO:
             pw = "".join(str(b) for b in f[4:8])
             return basic_info(p.mask_to_port(f[3]), pw == self.password)
+        if cmd == p.CMD_LOCK:
+            if not self.unlock_reply:
+                return None
+            self.locked = f[4] != 0
+            return p.build_frame(p.CMD_LOCK, bytes([f[3], 1 if self.locked else 0]))
         if cmd == p.CMD_STOP_CHARGE:
             port = p.mask_to_port(f[3])
             self.status[port] = idle_status(port)
@@ -84,7 +94,7 @@ class FakeCharger:
             port = p.mask_to_port(f[3])
             if self.start_reply is None:
                 return None
-            if self.start_reply == 1:
+            if self.start_reply == 1 and port not in self.ignore_start:
                 self.status[port] = running_status(port)
             return p.build_frame(p.CMD_START_CHARGE, bytes([f[3], self.start_reply]))
         return None

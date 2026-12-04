@@ -41,27 +41,30 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         coordinator = _coordinator_for_device(hass, call.data["device_id"])
         port = call.data["channel"]
         battery, mode = call.data["program"].split("/")
-        channel = (coordinator.data or {}).get(port)
-        if channel is None:
-            raise HomeAssistantError("charger has not reported yet; try again shortly")
-        if channel.status.running:
-            raise ServiceValidationError(f"channel {port} is already running; stop it first")
         end_v = call.data.get("charge_end_voltage")
         try:
-            frame = plan_start(
-                port, battery, mode, call.data["cells"],
-                round(call.data["charge_current"] * 10) * 100,
-                # As the official app does: reuse the channel's configured discharge current.
-                channel.program.discharge_ma,
-                delta_peak_mv=call.data.get("delta_peak"),
-                trickle_ma=call.data.get("trickle_current"),
-                charge_end_mv=round(end_v * 1000) if end_v is not None else None,
-            )
+            async with coordinator.async_session() as client:
+                status = await client.status(port)  # fresh read: the cached data may be 30 s old
+                program = await client.program(port)
+                if status.running:
+                    raise ServiceValidationError(f"channel {port} is already running; stop it first")
+                frame = plan_start(
+                    port, battery, mode, call.data["cells"],
+                    round(call.data["charge_current"] * 10) * 100,
+                    # As the official app does: reuse the channel's configured discharge current.
+                    program.discharge_ma,
+                    delta_peak_mv=call.data.get("delta_peak"),
+                    trickle_ma=call.data.get("trickle_current"),
+                    charge_end_mv=round(end_v * 1000) if end_v is not None else None,
+                )
+                after = await client.start_confirmed(frame)
+                if not after.running:
+                    raise HomeAssistantError(
+                        f"The start command for channel {port} was sent, but the charger did not start it "
+                        f"(channel is {after.state_name})"
+                    )
         except ProtocolError as err:
             raise ServiceValidationError(str(err)) from err
-        try:
-            client = await coordinator.async_client()
-            await client.start(frame)
         except (BleakError, ChargerError, TimeoutError, UpdateFailed) as err:
             raise HomeAssistantError(f"Could not start channel {port}: {err}") from err
         await coordinator.async_request_refresh()
@@ -84,8 +87,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: Q200ConfigEntry) -> bool
     coordinator = Q200Coordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    entry.async_on_unload(entry.add_update_listener(_options_updated))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def _options_updated(hass: HomeAssistant, entry: Q200ConfigEntry) -> None:
+    """Connection settings are read at setup, so reload when the options change."""
+    await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: Q200ConfigEntry) -> bool:

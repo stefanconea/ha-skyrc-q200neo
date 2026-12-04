@@ -3,7 +3,7 @@
 No Home Assistant imports: pure Python so it can be unit-tested and reused.
 
 Derived by static analysis of the vendor Android app (SkyRC 2.94). Statements are
-OBSERVED unless marked INFERRED.
+OBSERVED unless marked INFERRED. See docs/q200neo-ble-protocol.md.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ HEADER = 0x0F
 
 CMD_START_CHARGE = 0x05
 CMD_QUERY_STATUS = 0x55
+CMD_LOCK = 0x06  # firmware command, not used by the official app: frame byte 4 = 1 lock buttons, 0 unlock
 CMD_EDIT_PASSWORD = 0x56
 CMD_DEVICE_INFO = 0x57
 CMD_VOLTAGE_INFO = 0x58
@@ -110,6 +111,13 @@ def build_frame(cmd: int, payload: bytes = b"") -> bytes:
 # --------------------------------------------------------------------------- commands
 def query_status(port: int) -> bytes:
     return build_frame(CMD_QUERY_STATUS, bytes([port_to_mask(port)]))
+
+
+def unlock_buttons(port: int = 1) -> bytes:
+    """Command 0x06 with byte 4 = 0: clear the charger's "remote connected" button lock.
+
+    Hardware check: the charger answers `0f 04 06 <mask> 00 <checksum>` and its buttons work again."""
+    return build_frame(CMD_LOCK, bytes([port_to_mask(port), 0]))
 
 
 def query_system_info(port: int) -> bytes:
